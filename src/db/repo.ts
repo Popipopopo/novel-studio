@@ -211,9 +211,11 @@ export async function duplicateChapter(id: string): Promise<Chapter | null> {
   const ch = await db.chapters.get(id);
   if (!ch) return null;
   const sibs = await db.chapters.where('arcId').equals(ch.arcId).toArray();
+  const newChapterId = newId();
   const copy: Chapter = {
     ...ch,
-    id: newId(),
+    id: newChapterId,
+    uid: newChapterId, // unique uid; the copy is a new chapter in the remote repo
     title: ch.title + '（副本）',
     order: sibs.reduce((m, c) => Math.max(m, c.order), -1) + 1,
     createdAt: nowISO(),
