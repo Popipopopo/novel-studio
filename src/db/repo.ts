@@ -2,6 +2,7 @@ import { db } from './database';
 import { newId, nowISO } from '../utils/id';
 import { countChinese, docToPlainText } from '../utils/wordCount';
 import type {
+  Anchor,
   Chapter,
   ChapterOutline,
   ChapterSnapshot,
@@ -9,11 +10,14 @@ import type {
   CommentThread,
   NovelProject,
   ProposedRevision,
+  RevisionOperation,
   SceneEvent,
   StoryArc,
   Volume,
 } from '../models/types';
 import { SCHEMA_VERSION } from '../models/types';
+import { stripPendingRevisions, docPlainText } from '../components/editor/docOps';
+import { docToMarkdown, canonicalHash } from '../services/markdown';
 
 export const defaultOutline = (): ChapterOutline => ({
   summary: '',
@@ -127,12 +131,16 @@ export async function deleteArc(id: string) {
 export async function createChapter(
   projectId: string,
   arcId: string,
-  title: string
+  title: string,
+  opts: { line?: string; uid?: string } = {}
 ): Promise<Chapter> {
   const now = nowISO();
   const chapters = await db.chapters.where('arcId').equals(arcId).toArray();
+  const id = newId();
   const ch: Chapter = {
-    id: newId(),
+    id,
+    uid: opts.uid ?? id,
+    line: opts.line ?? 'B',
     projectId,
     arcId,
     title,
@@ -149,18 +157,38 @@ export async function createChapter(
   return ch;
 }
 
+/**
+ * Save the CANONICAL manuscript. The caller may pass the live editor doc
+ * (which could contain pending revision marks from the overlay view);
+ * we strip those marks here so what lands in `contentJSON` is ALWAYS the
+ * clean, already-accepted doc. Word count / search / export all read
+ * from this.
+ */
 export async function saveChapterContent(
   chapterId: string,
   contentJSON: unknown
 ) {
-  const plain = docToPlainText(contentJSON);
+  const clean = stripPendingRevisions(contentJSON);
+  const plain = docPlainText(clean);
   const { characters } = countChinese(plain);
   await db.chapters.update(chapterId, {
-    contentJSON,
+    contentJSON: clean,
     plainText: plain,
     wordCount: characters,
     updatedAt: nowISO(),
   });
+}
+
+/** Markdown canonical body (no frontmatter) for the given chapter id. */
+export async function chapterMarkdown(chapterId: string): Promise<string> {
+  const ch = await db.chapters.get(chapterId);
+  if (!ch) return '';
+  return docToMarkdown(ch.contentJSON);
+}
+
+export async function chapterCanonicalHash(chapterId: string): Promise<string> {
+  const md = await chapterMarkdown(chapterId);
+  return canonicalHash(md);
 }
 
 export async function updateChapter(id: string, patch: Partial<Chapter>) {
@@ -206,10 +234,7 @@ export async function restoreChapter(id: string) {
 export async function hardDeleteChapter(id: string) {
   await db.transaction(
     'rw',
-    db.chapters,
-    db.comments,
-    db.revisions,
-    db.snapshots,
+    [db.chapters, db.comments, db.revisions, db.snapshots],
     async () => {
       await db.comments.where('chapterId').equals(id).delete();
       await db.revisions.where('chapterId').equals(id).delete();
@@ -291,7 +316,7 @@ export async function createCommentThread(
   projectId: string,
   chapterId: string,
   firstMessage: string,
-  options: { chapterLevel?: boolean; anchorText?: string } = {}
+  options: { chapterLevel?: boolean; anchor?: Anchor; anchorText?: string } = {}
 ): Promise<CommentThread> {
   const now = nowISO();
   const msg: CommentMessage = {
@@ -300,12 +325,18 @@ export async function createCommentThread(
     body: firstMessage,
     createdAt: now,
   };
+  const anchor =
+    options.anchor ??
+    (options.anchorText
+      ? { prefix: '', target: options.anchorText, suffix: '' }
+      : undefined);
   const thread: CommentThread = {
     id: newId(),
     projectId,
     chapterId,
     chapterLevel: options.chapterLevel,
-    anchorText: options.anchorText,
+    anchor,
+    anchorText: anchor?.target ?? options.anchorText,
     orphaned: false,
     resolved: false,
     messages: [msg],
@@ -357,18 +388,31 @@ export async function markOrphanedComments(
 }
 
 /* ---------- Revisions ---------- */
-export async function createRevision(
-  r: Omit<ProposedRevision, 'id' | 'createdAt' | 'state'> &
-    Partial<Pick<ProposedRevision, 'state'>>
-): Promise<ProposedRevision> {
+export type CreateRevisionInput = Omit<
+  ProposedRevision,
+  'id' | 'createdAt' | 'state' | 'author' | 'operation' | 'origin'
+> &
+  Partial<
+    Pick<ProposedRevision, 'state' | 'author' | 'operation' | 'origin' | 'id'>
+  >;
+
+export async function createRevision(r: CreateRevisionInput): Promise<ProposedRevision> {
   const rev: ProposedRevision = {
     ...r,
-    id: newId(),
+    id: r.id ?? newId(),
     createdAt: nowISO(),
     state: r.state ?? 'pending',
+    author: r.author ?? 'human',
+    operation: (r.operation ?? 'replace') as RevisionOperation,
+    origin: r.origin ?? 'local',
   } as ProposedRevision;
   await db.revisions.add(rev);
   return rev;
+}
+
+/** Upsert — used by sync when pulling remote revisions that may already exist. */
+export async function upsertRevision(rev: ProposedRevision) {
+  await db.revisions.put(rev);
 }
 
 export async function updateRevision(id: string, patch: Partial<ProposedRevision>) {

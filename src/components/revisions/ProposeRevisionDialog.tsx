@@ -4,11 +4,13 @@ import Modal, { Button } from '../ui/Modal';
 import { createRevision, createSnapshot } from '../../db/repo';
 import { applyProposedRevision } from '../editor/revisionOps';
 import { useAppStore } from '../../store/useAppStore';
-import { fastHash } from '../../utils/id';
-import { docToPlainText } from '../../utils/wordCount';
 import { ClipboardCopy, Sparkles } from 'lucide-react';
 import { buildAITaskPrompt } from '../../services/ai/prompt';
 import { db } from '../../db/database';
+import { buildAnchor } from '../../services/anchor';
+import { docPlainText } from '../editor/docOps';
+import { canonicalHash, docToMarkdown } from '../../services/markdown';
+import { stripPendingRevisions } from '../editor/docOps';
 
 interface ProposeRequest {
   selectedText: string;
@@ -39,30 +41,68 @@ export function ProposeRevisionProvider({ children }: { children: ReactNode }) {
 
   const submit = async () => {
     if (!req || !projectId) return;
-    // Hash the current manuscript for conflict detection later.
-    const docJson = req.editor.getJSON();
-    const plain = docToPlainText(docJson);
-    const hash = fastHash(plain);
+    // Hash the CLEAN canonical body for conflict detection later.
+    const clean = stripPendingRevisions(req.editor.getJSON());
+    const md = docToMarkdown(clean);
+    const hash = canonicalHash(md);
+    const plain = docPlainText(req.editor.getJSON());
+    // Build anchor from plain-text coordinates (prose-side, not PM positions).
+    const plainFrom = plainOffsetFromDocPos(req.editor.getJSON(), req.from);
+    const plainTo = plainFrom + req.selectedText.length;
+    const anchor = buildAnchor(plain, plainFrom, plainTo);
     const rev = await createRevision({
       projectId,
       chapterId: req.chapterId,
       reason: reason.trim() || undefined,
       originalText: req.selectedText,
       proposedText: replacement,
+      anchor,
       baseManuscriptHash: hash,
+      author: 'human',
+      operation: 'replace',
+      origin: 'local',
     });
     await createSnapshot(req.chapterId, '创建修订前快照');
-    applyProposedRevision(
-      req.editor,
-      rev.id,
-      req.from,
-      req.to,
-      replacement
-    );
+    applyProposedRevision(req.editor, rev.id, req.from, req.to, replacement);
     setActiveRevisionId(rev.id);
     setRightTab('revisions');
     close();
   };
+
+  // local helper mirroring the one in ChapterEditor
+  function plainOffsetFromDocPos(doc: any, docPos: number): number {
+    let plain = 0;
+    let pos = 0;
+    let done = false;
+    let result = 0;
+    const walk = (node: any) => {
+      if (done) return;
+      if (!node) return;
+      if (node.type === 'doc') {
+        for (const c of node.content ?? []) walk(c);
+        return;
+      }
+      if (node.type === 'text') {
+        const len = (node.text ?? '').length;
+        if (docPos <= pos + len) {
+          result = plain + (docPos - pos);
+          done = true;
+          return;
+        }
+        plain += len;
+        pos += len;
+        return;
+      }
+      pos += 1;
+      for (const c of node.content ?? []) {
+        walk(c);
+        if (done) return;
+      }
+      pos += 1;
+    };
+    walk(doc);
+    return done ? result : plain;
+  }
 
   const copyPrompt = async () => {
     if (!req) return;
