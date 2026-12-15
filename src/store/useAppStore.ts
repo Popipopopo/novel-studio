@@ -3,6 +3,7 @@ import { create } from 'zustand';
 export type TopView = 'write' | 'board' | 'settings';
 export type WriteMode = 'edit' | 'read' | 'focus';
 export type RightTab = 'outline' | 'comments' | 'revisions';
+export type RevisionViewMode = 'tracked' | 'clean' | 'proposed';
 
 export type SaveStatus = 'idle' | 'saving' | 'saved' | 'error';
 
@@ -12,6 +13,7 @@ interface AppState {
   topView: TopView;
   writeMode: WriteMode;
   rightTab: RightTab;
+  revisionViewMode: RevisionViewMode;
   leftCollapsed: boolean;
   rightCollapsed: boolean;
   theme: 'light' | 'dark';
@@ -25,6 +27,7 @@ interface AppState {
   setTopView: (v: TopView) => void;
   setWriteMode: (v: WriteMode) => void;
   setRightTab: (v: RightTab) => void;
+  setRevisionViewMode: (v: RevisionViewMode) => void;
   toggleLeft: () => void;
   toggleRight: () => void;
   toggleTheme: () => void;
@@ -56,6 +59,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   topView: pref<TopView>('topView', 'write'),
   writeMode: pref<WriteMode>('writeMode', 'edit'),
   rightTab: 'outline',
+  revisionViewMode: pref<RevisionViewMode>('revisionViewMode', 'tracked'),
   leftCollapsed: pref<boolean>('leftCollapsed', false),
   rightCollapsed: pref<boolean>('rightCollapsed', false),
   theme: pref<'light' | 'dark'>('theme', 'light'),
@@ -81,6 +85,10 @@ export const useAppStore = create<AppState>((set, get) => ({
     set({ writeMode: v });
   },
   setRightTab: (v) => set({ rightTab: v }),
+  setRevisionViewMode: (v) => {
+    persist('revisionViewMode', v);
+    set({ revisionViewMode: v });
+  },
   toggleLeft: () => {
     const v = !get().leftCollapsed;
     persist('leftCollapsed', v);

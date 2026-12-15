@@ -135,6 +135,57 @@ Phase 2 (deferred) wires `AIRevisionProvider` in `src/services/ai/provider.ts`
 to a secure backend gateway. API keys never live in the frontend, and
 GitHub Pages hosting remains valid without the backend.
 
+## Phase 2 — GitHub sync & external AI collaboration
+
+Phase 2 (feature branch `phase-2`) adds:
+
+- **Canonical format = Markdown + sidecar JSON.** The manuscript's source of
+  truth is `manuscript/<line>-line/ch-<uid>.md` with YAML frontmatter plus
+  comment / revision sidecars. TipTap JSON is only a derived editor view.
+- **Pending revision marks never land in canonical.** `saveChapterContent`
+  strips `revInsert` / `revDelete` before persisting, so word count,
+  search, and export are always clean. Overlay is rebuilt on open from
+  the pending-revision rows and their anchor envelopes.
+- **Anchor envelope (prefix + target + suffix)** replaces offset-based
+  comment / revision positioning, surviving round-trips through Markdown.
+- **GitHub sync via Git Data API.** One atomic commit per push covers all
+  dirty chapters + sidecars. Non-force ref update detects remote drift;
+  local state stays untouched on error. Pull pins a HEAD SHA, downloads
+  changed blobs, applies them in one Dexie transaction, and preserves any
+  file where local is also dirty (surfaced as conflict).
+- **AI Inbox.** Pending revisions whose `origin === "remote"` (or author
+  isn't `"human"`) show as a top group in the Revisions tab, with the
+  author tag. Already-resolved revisions aren't revived on re-pull.
+- **Reading modes.** Switch between Tracked / Clean / Proposed from the
+  editor header.
+- **AGENTS.md** is auto-generated into the remote repo on first sync,
+  documenting the revision schema, anchor rules, and direct-edit policy.
+
+### Sync setup
+
+1. Create a **private** GitHub repo, e.g. `novel-manuscript`.
+2. Generate a **fine-grained PAT** with `Contents: Read and write` on that
+   repo only. (Paste it into Novel Studio each session — it is kept in
+   memory and never persisted.)
+3. In Novel Studio → Project Settings → GitHub 同步: fill owner / repo /
+   branch, click Save, Verify, then Push.
+4. From ChatGPT or Claude: point the model at the repo, tell it to read
+   `AGENTS.md` first, then open the chapter you want revised. Have it
+   drop a JSON into `revisions/` following the schema.
+5. In Novel Studio: Pull. The proposal appears in the AI Inbox; accept /
+   reject it; Push to send the resolved state back.
+
+### Phase 2 status
+
+- ✅ 2A canonical invariant, Markdown round-trip, anchor envelope
+- ✅ 2B GitHub Pull / Push, PAT in-memory, private-repo guard
+- ✅ 2C AI Inbox, author tagging, re-pull idempotency
+- ✅ 2D Clean / Tracked / Proposed reading modes
+- ✅ 2E AGENTS.md template
+- ⏳ Google Docs migration (`.docx` strikethrough/blue-text heuristic) —
+  deferred to Phase 2 follow-up; test first with 3 chapters.
+- ⏳ Worldbuilding store, Review management, Timeline view — Phase 3.
+
 ## Status
 
 Working end-to-end:

@@ -15,7 +15,10 @@ import {
   Focus,
   Eye,
   Edit3,
+  GitBranch,
+  Sparkles,
 } from 'lucide-react';
+import { useLiveQuery as useLiveQuery2 } from 'dexie-react-hooks';
 import { db } from '../db/database';
 import { useAppStore } from '../store/useAppStore';
 import LeftNav from '../components/navigation/LeftNav';
@@ -161,6 +164,7 @@ export default function App() {
             <SaveStatus status={saveStatus} />
             {topView === 'write' && (
               <>
+                <RevisionViewToggle />
                 <ModeToggle />
                 <button
                   className="ghost"
@@ -332,6 +336,40 @@ function SaveStatus({ status }: { status: string }) {
       ? 'text-amber-600'
       : 'text-ink-300';
   return <span className={'text-[11px] mr-3 ' + color}>{map[status]}</span>;
+}
+
+function RevisionViewToggle() {
+  const v = useAppStore((s) => s.revisionViewMode);
+  const set = useAppStore((s) => s.setRevisionViewMode);
+  const Btn = ({
+    val,
+    label,
+    title,
+  }: {
+    val: 'tracked' | 'clean' | 'proposed';
+    label: string;
+    title: string;
+  }) => (
+    <button
+      className={
+        'px-1.5 py-0.5 text-[11px] transition ' +
+        (v === val
+          ? 'bg-paper-200 dark:bg-ink-500 text-ink-500 dark:text-ink-50'
+          : 'text-ink-300 hover:text-ink-500 dark:hover:text-ink-50')
+      }
+      onClick={() => set(val)}
+      title={title}
+    >
+      {label}
+    </button>
+  );
+  return (
+    <div className="flex items-center mr-2 border border-paper-200 dark:border-ink-500 rounded overflow-hidden">
+      <Btn val="tracked" label="修订态" title="Tracked Changes：同时显示删除线与新增" />
+      <Btn val="clean" label="干净稿" title="Clean：只显示已接受正文" />
+      <Btn val="proposed" label="预览态" title="Proposed：预览全部待审修订应用后的正文" />
+    </div>
+  );
 }
 
 function ModeToggle() {

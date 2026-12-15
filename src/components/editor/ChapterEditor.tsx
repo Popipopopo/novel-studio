@@ -28,6 +28,7 @@ export default function ChapterEditor({ chapter, onEditorReady }: Props) {
   const setActiveCommentId = useAppStore((s) => s.setActiveCommentId);
   const setRightTab = useAppStore((s) => s.setRightTab);
   const writeMode = useAppStore((s) => s.writeMode);
+  const revisionViewMode = useAppStore((s) => s.revisionViewMode);
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [selectionRange, setSelectionRange] = useState<{
     from: number;
@@ -115,19 +116,20 @@ export default function ChapterEditor({ chapter, onEditorReady }: Props) {
     [chapter.id]
   );
 
-  // Materialize pending-revision overlay once the editor is mounted and the
-  // pending revisions query has settled.
+  // Rebuild the pending-revision overlay whenever the revisions list for
+  // this chapter changes (new / accepted / rejected / pulled). We first
+  // reset the editor content to the canonical doc, then materialize
+  // overlays — this avoids compounding marks on successive renders.
   const overlayAppliedFor = useRef<string | null>(null);
   useEffect(() => {
     if (!editor || !pendingRevisions) return;
     const key = chapter.id + '|' + pendingRevisions.map((r) => r.id).sort().join(',');
     if (overlayAppliedFor.current === key) return;
+    // Reset to canonical (silent — don't trigger autosave).
+    editor.commands.setContent(chapter.contentJSON as any, false);
     materializePendingRevisions(editor, pendingRevisions as ProposedRevision[]);
     overlayAppliedFor.current = key;
-    // Note: onUpdate fires from the materialize transaction, triggering an
-    // autosave. saveChapterContent strips the pending marks, so canonical
-    // stays clean.
-  }, [editor, pendingRevisions, chapter.id]);
+  }, [editor, pendingRevisions, chapter.id, chapter.contentJSON]);
 
   useEffect(() => {
     if (!editor) return;
@@ -189,7 +191,7 @@ export default function ChapterEditor({ chapter, onEditorReady }: Props) {
   if (!editor) return null;
 
   return (
-    <div className="relative h-full overflow-y-auto thin-scroll">
+    <div className={`relative h-full overflow-y-auto thin-scroll view-${revisionViewMode}`}>
       <div className="mx-auto w-full max-w-[720px] px-10 py-10">
         <EditorContent editor={editor} />
       </div>
