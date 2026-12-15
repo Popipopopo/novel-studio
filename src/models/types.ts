@@ -1,7 +1,7 @@
 // Core entity types. All IDs are UUID-like strings (nanoid).
 // Schema version is incremented whenever the persisted shape changes.
 
-export const SCHEMA_VERSION = 1;
+export const SCHEMA_VERSION = 2;
 
 export type ID = string;
 export type ISO = string; // ISO-8601 timestamp
@@ -91,18 +91,33 @@ export interface ChapterOutline {
 
 export interface Chapter {
   id: ID;
+  /**
+   * Stable UID used as the chapter's filename in the remote repo. Independent
+   * of `id` so we can migrate legacy rows (where uid === id). Changing the
+   * chapter title or moving the chapter between volumes does NOT change uid.
+   */
+  uid: ID;
   projectId: ID;
   arcId: ID;
   title: string;
-  /** TipTap JSON document for the accepted manuscript. */
+  /**
+   * Optional story-line tag (e.g. "B", "A", "A1"). Used in the remote repo
+   * path `manuscript/<line>-line/ch-<uid>.md`. Defaults to "B".
+   */
+  line?: string;
+  /**
+   * TipTap JSON document for the CANONICAL (clean, already-accepted) manuscript.
+   * Must NEVER contain `revInsert` / `revDelete` marks — those live only on
+   * the live editor view and inside `ProposedRevision` rows.
+   */
   contentJSON: unknown;
-  /** Plain text cache for word count & search (derived). */
+  /** Plain text cache of canonical content for word count & search. */
   plainText: string;
   wordCount: number;
   status: WritingStatus;
   outline: ChapterOutline;
   order: number;
-  deletedAt?: ISO; // soft delete (trash)
+  deletedAt?: ISO;
   createdAt: ISO;
   updatedAt: ISO;
 }
@@ -114,11 +129,25 @@ export interface CommentMessage {
   createdAt: ISO;
 }
 
+/** prefix+target+suffix envelope — see services/anchor.ts */
+export interface Anchor {
+  prefix: string;
+  target: string;
+  suffix: string;
+}
+
 export interface CommentThread {
   id: ID; // same id used in the `data-comment-id` attribute in the editor
   projectId: ID;
   chapterId: ID;
-  /** Anchor text snapshot (used for recovery when mark is lost). */
+  /**
+   * Persisted anchor envelope. We use prefix+target+suffix instead of a raw
+   * offset so comments survive sync round-trips (markdown → doc).
+   * Legacy rows may have only `anchorText`; the v2 migration back-fills
+   * `anchor = { prefix:'', target: anchorText, suffix:'' }`.
+   */
+  anchor?: Anchor;
+  /** Legacy field kept for compatibility. */
   anchorText?: string;
   /** Whether the anchor is still present in the document. */
   orphaned?: boolean;
@@ -136,24 +165,52 @@ export interface CommentThread {
  * "pending" view of the chapter content. The accepted manuscript stays in
  * `Chapter.contentJSON`; the pending-view JSON is kept here.
  */
-export type RevisionState = 'pending' | 'accepted' | 'rejected' | 'conflict';
+export type RevisionState =
+  | 'pending'
+  | 'accepted'
+  | 'rejected'
+  | 'conflict'
+  | 'superseded';
+
+export type RevisionOperation = 'replace' | 'insert' | 'delete' | 'new_chapter';
+
+export type RevisionOrigin = 'local' | 'remote';
 
 export interface ProposedRevision {
   id: ID;
   projectId: ID;
   chapterId: ID;
+  /** "human" for author-created, "chatgpt"/"claude"/… for remote AI drafts. */
+  author: string;
   reason?: string;
+  operation: RevisionOperation;
   /** Snapshot of the original selected text (what the AI was asked about). */
   originalText: string;
   /** Snapshot of the proposed replacement. */
   proposedText: string;
   /**
-   * Hash of the accepted manuscript at the time the proposal was created,
-   * used for conflict detection.
+   * Anchor envelope (preferred).  Legacy rows may lack this — the editor will
+   * fall back to `originalText` as `target`.
+   */
+  anchor?: Anchor;
+  /**
+   * Hash of the canonical markdown body at the time the proposal was created.
+   * See services/markdown canonicalHash().
    */
   baseManuscriptHash: string;
+  /**
+   * The remote blob SHA the AI saw. If the local chapter's `syncedBlobSha` no
+   * longer matches, we revalidate via anchor before applying.
+   */
+  baseChapterBlobSha?: string;
   /** Links back to the comment that motivated this revision, if any. */
   commentId?: ID;
+  /** Group id for a batch of related revisions (one AI turn → one batch). */
+  batchId?: ID;
+  /** Where this revision came from. */
+  origin: RevisionOrigin;
+  /** Remote sidecar path (for round-tripping state updates). */
+  remotePath?: string;
   state: RevisionState;
   createdAt: ISO;
   resolvedAt?: ISO;
@@ -172,6 +229,38 @@ export interface ChapterSnapshot {
 export interface AppMeta {
   key: string;
   value: unknown;
+}
+
+/* ------------------------------------------------------------------ */
+/* GitHub Sync                                                         */
+/* ------------------------------------------------------------------ */
+
+export interface SyncConfig {
+  projectId: ID;
+  owner: string;
+  repo: string;
+  branch: string; // e.g. "main"
+  /** `refs/heads/<branch>` SHA at last successful sync. */
+  lastCommitSha?: string;
+  lastPulledAt?: ISO;
+  lastPushedAt?: ISO;
+  /**
+   * Agreed convention: whether direct edits by external AI are allowed.
+   * Copied into `project.json` in the remote repo. NOT a security mechanism
+   * — only an honor-system flag that AGENTS.md documents.
+   */
+  directEditAllowed: boolean;
+}
+
+/** Per-file blob SHA cache from the last known state of the remote tree. */
+export interface SyncedFile {
+  id: ID; // projectId + '|' + path
+  projectId: ID;
+  path: string;
+  blobSha: string;
+  /** Hash of the canonical content we wrote locally. */
+  localHash?: string;
+  lastSyncedAt: ISO;
 }
 
 export interface BackupFile {

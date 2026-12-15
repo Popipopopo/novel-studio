@@ -4,16 +4,17 @@ import Placeholder from '@tiptap/extension-placeholder';
 import { useEffect, useRef, useState, useCallback } from 'react';
 import { MessageCircle, Sparkles } from 'lucide-react';
 import { CommentMark, RevInsertMark, RevDeleteMark } from './marks';
-import type { Chapter } from '../../models/types';
-import { saveChapterContent } from '../../db/repo';
+import type { Chapter, ProposedRevision } from '../../models/types';
+import { markOrphanedComments, saveChapterContent } from '../../db/repo';
 import { useAppStore } from '../../store/useAppStore';
-import {
-  collectCommentIds,
-  collectPendingRevisionIds,
-} from './revisionOps';
-import { markOrphanedComments } from '../../db/repo';
+import { collectCommentIds } from './revisionOps';
 import { useProposeRevisionDialog } from '../revisions/ProposeRevisionDialog';
 import { useCommentComposer } from '../comments/CommentComposer';
+import { db } from '../../db/database';
+import { useLiveQuery } from 'dexie-react-hooks';
+import { materializePendingRevisions } from './overlay';
+import { buildAnchor } from '../../services/anchor';
+import { docPlainText } from './docOps';
 
 interface Props {
   chapter: Chapter;
@@ -27,6 +28,7 @@ export default function ChapterEditor({ chapter, onEditorReady }: Props) {
   const setActiveCommentId = useAppStore((s) => s.setActiveCommentId);
   const setRightTab = useAppStore((s) => s.setRightTab);
   const writeMode = useAppStore((s) => s.writeMode);
+  const revisionViewMode = useAppStore((s) => s.revisionViewMode);
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [selectionRange, setSelectionRange] = useState<{
     from: number;
@@ -36,6 +38,17 @@ export default function ChapterEditor({ chapter, onEditorReady }: Props) {
   } | null>(null);
   const propose = useProposeRevisionDialog();
   const composeComment = useCommentComposer();
+
+  // Pending revisions for this chapter — used to build the overlay on open.
+  const pendingRevisions = useLiveQuery(
+    () =>
+      db.revisions
+        .where('chapterId')
+        .equals(chapter.id)
+        .and((r) => r.state === 'pending' || r.state === 'conflict')
+        .toArray(),
+    [chapter.id]
+  );
 
   const editor = useEditor(
     {
@@ -53,8 +66,8 @@ export default function ChapterEditor({ chapter, onEditorReady }: Props) {
         setSaveStatus('saving');
         saveTimer.current = setTimeout(async () => {
           try {
-            const json = editor.getJSON();
-            await saveChapterContent(chapter.id, json);
+            // saveChapterContent strips pending revision marks before persisting.
+            await saveChapterContent(chapter.id, editor.getJSON());
             const ids = collectCommentIds(editor);
             await markOrphanedComments(chapter.id, ids);
             setSaveStatus('saved');
@@ -71,7 +84,6 @@ export default function ChapterEditor({ chapter, onEditorReady }: Props) {
           return;
         }
         const text = editor.state.doc.textBetween(from, to, ' ');
-        // Compute floating toolbar coordinates
         try {
           const coords = editor.view.coordsAtPos(from);
           setSelectionRange({
@@ -85,9 +97,7 @@ export default function ChapterEditor({ chapter, onEditorReady }: Props) {
         }
       },
       editorProps: {
-        attributes: {
-          class: 'manuscript focus:outline-none',
-        },
+        attributes: { class: 'manuscript focus:outline-none' },
         handleClickOn(_view, _pos, _node, _nodePos, event) {
           const target = event.target as HTMLElement;
           const el = target.closest('[data-comment-id]') as HTMLElement | null;
@@ -106,29 +116,35 @@ export default function ChapterEditor({ chapter, onEditorReady }: Props) {
     [chapter.id]
   );
 
-  // (useEditor's deps on [chapter.id] recreates the editor when the user
-  // switches chapters — no manual setContent needed, which also preserves
-  // the active selection across autosaves.)
+  // Rebuild the pending-revision overlay whenever the revisions list for
+  // this chapter changes (new / accepted / rejected / pulled). We first
+  // reset the editor content to the canonical doc, then materialize
+  // overlays — this avoids compounding marks on successive renders.
+  const overlayAppliedFor = useRef<string | null>(null);
+  useEffect(() => {
+    if (!editor || !pendingRevisions) return;
+    const key = chapter.id + '|' + pendingRevisions.map((r) => r.id).sort().join(',');
+    if (overlayAppliedFor.current === key) return;
+    // Reset to canonical (silent — don't trigger autosave).
+    editor.commands.setContent(chapter.contentJSON as any, false);
+    materializePendingRevisions(editor, pendingRevisions as ProposedRevision[]);
+    overlayAppliedFor.current = key;
+  }, [editor, pendingRevisions, chapter.id, chapter.contentJSON]);
 
-  // Keep edit/read mode in sync.
   useEffect(() => {
     if (!editor) return;
     editor.setEditable(writeMode !== 'read');
   }, [editor, writeMode]);
 
-  // Expose editor to parent so sidebars can act on it (accept/reject).
   useEffect(() => {
     if (editor && onEditorReady) onEditorReady(editor);
   }, [editor, onEditorReady]);
 
-  // Debounced count of comments & revisions present in doc.
   useEffect(() => {
     if (!editor) return;
     const handler = () => {
       const commentIds = collectCommentIds(editor);
       markOrphanedComments(chapter.id, commentIds);
-      // Expose pending rev ids on window for the revisions panel to read.
-      (window as any).__pendingRevIds = collectPendingRevisionIds(editor);
     };
     editor.on('update', handler);
     handler();
@@ -140,8 +156,16 @@ export default function ChapterEditor({ chapter, onEditorReady }: Props) {
   const onAddComment = useCallback(() => {
     if (!editor || !selectionRange) return;
     const { from, to, text } = selectionRange;
+    // Compute anchor envelope from the plain-text view of the doc.
+    const plain = docPlainText(editor.getJSON());
+    // The plain-text offsets differ from ProseMirror positions; count text
+    // characters before `from` in the doc.
+    const plainFrom = plainOffsetFromDocPos(editor.getJSON(), from);
+    const plainTo = plainFrom + text.length;
+    const anchor = buildAnchor(plain, plainFrom, plainTo);
     composeComment({
       selectedText: text,
+      anchor,
       onSubmit: async (threadId) => {
         editor
           .chain()
@@ -167,7 +191,7 @@ export default function ChapterEditor({ chapter, onEditorReady }: Props) {
   if (!editor) return null;
 
   return (
-    <div className="relative h-full overflow-y-auto thin-scroll">
+    <div className={`relative h-full overflow-y-auto thin-scroll view-${revisionViewMode}`}>
       <div className="mx-auto w-full max-w-[720px] px-10 py-10">
         <EditorContent editor={editor} />
       </div>
@@ -194,4 +218,39 @@ export default function ChapterEditor({ chapter, onEditorReady }: Props) {
       )}
     </div>
   );
+}
+
+/** Walk the doc counting characters until we hit a given doc position. */
+function plainOffsetFromDocPos(doc: any, docPos: number): number {
+  let plain = 0;
+  let pos = 0;
+  let done = false;
+  let result = 0;
+  const walk = (node: any) => {
+    if (done) return;
+    if (!node) return;
+    if (node.type === 'doc') {
+      for (const c of node.content ?? []) walk(c);
+      return;
+    }
+    if (node.type === 'text') {
+      const len = (node.text ?? '').length;
+      if (docPos <= pos + len) {
+        result = plain + (docPos - pos);
+        done = true;
+        return;
+      }
+      plain += len;
+      pos += len;
+      return;
+    }
+    pos += 1; // open token
+    for (const c of node.content ?? []) {
+      walk(c);
+      if (done) return;
+    }
+    pos += 1; // close token
+  };
+  walk(doc);
+  return done ? result : plain;
 }

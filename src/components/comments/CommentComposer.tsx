@@ -2,9 +2,11 @@ import { createContext, useContext, useState, ReactNode, useCallback } from 'rea
 import Modal, { Button } from '../ui/Modal';
 import { createCommentThread } from '../../db/repo';
 import { useAppStore } from '../../store/useAppStore';
+import type { Anchor } from '../../models/types';
 
 interface ComposerRequest {
   selectedText: string;
+  anchor?: Anchor;
   onSubmit: (threadId: string) => void | Promise<void>;
 }
 
@@ -30,6 +32,7 @@ export function CommentComposerProvider({ children }: { children: ReactNode }) {
   const submit = async () => {
     if (!req || !projectId || !chapterId || !body.trim()) return;
     const thread = await createCommentThread(projectId, chapterId, body.trim(), {
+      anchor: req.anchor,
       anchorText: req.selectedText,
     });
     await req.onSubmit(thread.id);

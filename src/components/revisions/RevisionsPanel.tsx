@@ -33,13 +33,23 @@ export default function RevisionsPanel({ chapterId, editor }: Props) {
   const activeRevisionId = useAppStore((s) => s.activeRevisionId);
   const setActiveRevisionId = useAppStore((s) => s.setActiveRevisionId);
 
-  const pending = revisions
-    .filter((r) => r.state === 'pending' || r.state === 'conflict')
+  const pendingAll = revisions.filter(
+    (r) => r.state === 'pending' || r.state === 'conflict'
+  );
+  const inbox = pendingAll
+    .filter((r) => (r.origin ?? 'local') === 'remote' || (r.author ?? 'human') !== 'human')
     .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  const localPending = pendingAll
+    .filter((r) => !inbox.includes(r))
+    .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  const pending = [...inbox, ...localPending];
   const resolved = revisions
-    .filter((r) => r.state === 'accepted' || r.state === 'rejected')
+    .filter((r) => r.state === 'accepted' || r.state === 'rejected' || r.state === 'superseded')
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 
+  /** Synchronously persist a fresh canonical (strips pending marks) before
+   *  updating revision state, so the chapter.contentJSON React re-renders
+   *  with is already the new canonical. */
   const persist = async () => {
     if (!editor) return;
     await saveChapterContent(chapterId, editor.getJSON());
@@ -47,7 +57,7 @@ export default function RevisionsPanel({ chapterId, editor }: Props) {
 
   const onAccept = async (r: ProposedRevision) => {
     if (!editor) return;
-    // Conflict check: does the "original" portion still exist in doc?
+    // Conflict check: does the overlay range still exist?
     const loc = findRevisionRanges(editor).get(r.id);
     if (!loc) {
       await updateRevision(r.id, { state: 'conflict' });
@@ -55,14 +65,22 @@ export default function RevisionsPanel({ chapterId, editor }: Props) {
     }
     await createSnapshot(chapterId, '接受修订前快照');
     acceptRevision(editor, r.id);
+    // Save BEFORE we flip the revision state so the materialize effect
+    // (triggered by the state change) resets to the correct canonical.
     await persist();
-    await updateRevision(r.id, { state: 'accepted', resolvedAt: new Date().toISOString() });
+    await updateRevision(r.id, {
+      state: 'accepted',
+      resolvedAt: new Date().toISOString(),
+    });
   };
   const onReject = async (r: ProposedRevision) => {
     if (!editor) return;
     rejectRevision(editor, r.id);
     await persist();
-    await updateRevision(r.id, { state: 'rejected', resolvedAt: new Date().toISOString() });
+    await updateRevision(r.id, {
+      state: 'rejected',
+      resolvedAt: new Date().toISOString(),
+    });
   };
   const onAcceptAll = async () => {
     for (const r of pending) await onAccept(r);
@@ -111,30 +129,68 @@ export default function RevisionsPanel({ chapterId, editor }: Props) {
         )}
       </div>
 
-      <div className="space-y-2">
-        {pending.map((r) => (
-          <RevCard
-            key={r.id}
-            r={r}
-            active={activeRevisionId === r.id}
-            onSelect={() => {
-              setActiveRevisionId(r.id);
-              if (editor) {
-                const loc = findRevisionRanges(editor).get(r.id);
-                if (loc) {
-                  const pos = loc.insertFrom ?? loc.deleteFrom ?? 1;
-                  editor.chain().focus().setTextSelection(pos).scrollIntoView().run();
+      {inbox.length > 0 && (
+        <div className="space-y-2">
+          <div className="flex items-center gap-1 text-[11px] text-accent-500 uppercase tracking-wider">
+            <span>AI Inbox · 来自外部 AI</span>
+            <span className="bg-accent-500 text-white rounded-full px-1.5 text-[10px]">
+              {inbox.length}
+            </span>
+          </div>
+          {inbox.map((r) => (
+            <RevCard
+              key={r.id}
+              r={r}
+              active={activeRevisionId === r.id}
+              onSelect={() => {
+                setActiveRevisionId(r.id);
+                if (editor) {
+                  const loc = findRevisionRanges(editor).get(r.id);
+                  if (loc) {
+                    const pos = loc.insertFrom ?? loc.deleteFrom ?? 1;
+                    editor.chain().focus().setTextSelection(pos).scrollIntoView().run();
+                  }
                 }
-              }
-            }}
-            onAccept={() => onAccept(r)}
-            onReject={() => onReject(r)}
-          />
-        ))}
-        {pending.length === 0 && (
-          <div className="text-xs text-ink-300">当前章节没有待审修订。</div>
-        )}
-      </div>
+              }}
+              onAccept={() => onAccept(r)}
+              onReject={() => onReject(r)}
+            />
+          ))}
+        </div>
+      )}
+
+      {localPending.length > 0 && (
+        <div className="space-y-2">
+          {inbox.length > 0 && (
+            <div className="text-[11px] text-ink-300 uppercase tracking-wider mt-3">
+              本地待审
+            </div>
+          )}
+          {localPending.map((r) => (
+            <RevCard
+              key={r.id}
+              r={r}
+              active={activeRevisionId === r.id}
+              onSelect={() => {
+                setActiveRevisionId(r.id);
+                if (editor) {
+                  const loc = findRevisionRanges(editor).get(r.id);
+                  if (loc) {
+                    const pos = loc.insertFrom ?? loc.deleteFrom ?? 1;
+                    editor.chain().focus().setTextSelection(pos).scrollIntoView().run();
+                  }
+                }
+              }}
+              onAccept={() => onAccept(r)}
+              onReject={() => onReject(r)}
+            />
+          ))}
+        </div>
+      )}
+
+      {pending.length === 0 && (
+        <div className="text-xs text-ink-300">当前章节没有待审修订。</div>
+      )}
 
       {resolved.length > 0 && (
         <div className="pt-3 border-t border-paper-200 dark:border-ink-500">
@@ -202,6 +258,11 @@ function RevCard({
     >
       <div className="flex items-center gap-1 text-[11px] text-ink-300">
         <span>{new Date(r.createdAt).toLocaleString('zh-CN')}</span>
+        {(r.author ?? 'human') !== 'human' && (
+          <span className="px-1.5 rounded-full bg-accent-100 text-accent-600 dark:bg-accent-600/40 dark:text-accent-100 text-[10px]">
+            {r.author}
+          </span>
+        )}
         {conflict && (
           <span className="text-amber-700 flex items-center gap-0.5">
             <AlertTriangle size={11} /> 冲突：原文已被改动
