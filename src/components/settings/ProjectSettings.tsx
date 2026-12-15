@@ -28,6 +28,7 @@ import {
 } from '../../services/import-export';
 import { seedDemoProject } from '../../services/demo';
 import Modal, { Button } from '../ui/Modal';
+import SyncPanel from '../sync/SyncPanel';
 
 export default function ProjectSettings() {
   const projects =
@@ -236,6 +237,13 @@ export default function ProjectSettings() {
           <p className="mt-2 text-xs text-ink-300">
             项目数据仅保存于本浏览器的 IndexedDB 中。请定期备份为 JSON 文件以防数据丢失。
           </p>
+        </section>
+      )}
+
+      {activeProject && (
+        <section>
+          <h2 className="font-serif text-xl mb-4">GitHub 同步（私有仓库）</h2>
+          <SyncPanel />
         </section>
       )}
 
